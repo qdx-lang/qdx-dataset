@@ -1,4 +1,4 @@
-name: Publish dataset
+name: publish
 
 on:
   repository_dispatch:
@@ -16,29 +16,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      - name: Install hf CLI
-        run: |
-          curl -LsSf https://hf.co/cli/install.sh | bash
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Update qdx pin
+        run: nix flake update qdx
 
-      - name: Resolve qdx main commit title
-        id: qdx
-        run: |
-          title=$(curl -s https://api.github.com/repos/qdx-lang/qdx/commits/main | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"]["message"].splitlines()[0])')
-          echo "title=$title" >> "$GITHUB_OUTPUT"
-
-      - name: Build dataset from qdx main
-        run: python3 build_dataset.py --ref main --out qdx_dataset.jsonl
+      - name: Build dataset
+        run: nix build .#dataset
 
       - name: Upload to Hugging Face
         env:
           HF_OIDC_RESOURCE: datasets/qdx-lang/qdx-sft
-          QDX_TITLE: ${{ steps.qdx.outputs.title }}
-        run: >-
-          hf upload qdx-lang/qdx-sft qdx_dataset.jsonl qdx_dataset.jsonl
-          --repo-type dataset
-          --commit-message "$QDX_TITLE"
+        run: nix shell --inputs-from . nixpkgs#python3Packages.huggingface-hub --command hf upload qdx-lang/qdx-sft result/qdx_dataset.jsonl qdx_dataset.jsonl --repo-type dataset --commit-message "$(nix eval --raw .#dataset.qdxRev)"
