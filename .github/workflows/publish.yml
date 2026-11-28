@@ -1,0 +1,37 @@
+name: Publish dataset
+
+on:
+  repository_dispatch:
+    types: [qdx-main-pushed]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install hf CLI
+        run: |
+          curl -LsSf https://hf.co/cli/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build dataset from qdx main
+        run: python3 build_dataset.py --ref main --out qdx_dataset.jsonl
+
+      - name: Upload to Hugging Face
+        env:
+          HF_OIDC_RESOURCE: datasets/qdx-lang/qdx-sft
+        run: >-
+          hf upload qdx-lang/qdx-sft qdx_dataset.jsonl qdx_dataset.jsonl
+          --repo-type dataset
+          --commit-message "Build from qdx main"
