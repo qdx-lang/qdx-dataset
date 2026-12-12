@@ -3,6 +3,18 @@ name: publish
 on:
   repository_dispatch:
     types: [qdx-main-pushed]
+  push:
+    branches: [main]
+    paths:
+      - build_dataset.py
+      - flake.nix
+      - flake.lock
+      - .github/workflows/publish.yml
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
 
 permissions:
   id-token: write
@@ -27,4 +39,4 @@ jobs:
       - name: Upload to Hugging Face
         env:
           HF_OIDC_RESOURCE: datasets/qdx-lang/qdx-sft
-        run: nix shell --inputs-from . nixpkgs#python3Packages.huggingface-hub --command hf upload qdx-lang/qdx-sft result/qdx_dataset.jsonl qdx_dataset.jsonl --repo-type dataset --commit-message "$(nix eval --raw .#dataset.qdxRev)"
+        run: nix shell --inputs-from . nixpkgs#python3Packages.huggingface-hub --command hf upload qdx-lang/qdx-sft result/ . --repo-type dataset --commit-message "$(nix eval --raw .#dataset.qdxRev) (builder ${GITHUB_SHA::7})"

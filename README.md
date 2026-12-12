@@ -4,13 +4,20 @@ Builds the [qdx](https://github.com/qdx-lang/qdx) supervised fine-tuning dataset
 (`qdx_dataset.jsonl`, published as `qdx-lang/qdx-sft` on Hugging Face) from a qdx checkout.
 
 ```sh
-nix build .#dataset                                   # pinned qdx input from flake.lock
-python3 build_dataset.py                              # clones qdx main
-python3 build_dataset.py --qdx ../qdx --out out.jsonl # existing checkout
-python3 build_dataset.py --qdx ../qdx --no-verify     # skip running curated examples
+nix build .#dataset                               # pinned qdx input from flake.lock
+python3 build_dataset.py                          # clones qdx main, writes dist/
+python3 build_dataset.py --qdx ../qdx             # existing checkout
+python3 build_dataset.py --qdx ../qdx --no-verify # skip running curated examples
 ```
 
-Each line is `{"messages": [system, user, assistant]}`.
+The output directory holds `train.jsonl`, `validation.jsonl`, `qdx_dataset.jsonl` (both splits)
+and `README.md`, the Hugging Face dataset card. Each line is
+`{"messages": [system, user, assistant], "category": ..., "source": ...}`, where `source` is the
+qdx repo path the example came from. Whole source files go to one split (about 5% to validation),
+so near-identical examples never cross between them.
+
+The publish workflow rebuilds and uploads the whole directory when qdx pushes to `main`, when
+this repo's builder changes on `main`, or when run by hand.
 
 ## Sources
 

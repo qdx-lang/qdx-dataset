@@ -25,8 +25,7 @@
           nativeBuildInputs = [ pkgs.python3 ];
           passthru.qdxRev = qdx.rev;
         } ''
-          mkdir -p $out
-          python3 ${./build_dataset.py} --qdx ${qdx} --out $out/qdx_dataset.jsonl
+          python3 ${./build_dataset.py} --qdx ${qdx} --qdx-rev ${qdx.rev} --out-dir $out
         '';
       });
     };

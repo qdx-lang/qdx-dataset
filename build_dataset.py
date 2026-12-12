@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -37,18 +38,30 @@ DOC_SKIP_PAGES = {"project/changelog.md"}
 
 CASE_STREAMS = ("stdin", "stdout", "stderr")
 
+VALIDATION_PERCENT = 5
+SPLITS = ("train", "validation")
+
 SOURCE_DIRS = ["core", "std", "engine", "examples", "tasks", "benches", "compiler"]
 
 
 def make_example(category: str, user_msg: str, assistant_msg: str) -> dict:
     return {
         "category": category,
+        "source": "",
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_msg.strip()},
             {"role": "assistant", "content": assistant_msg.strip()},
         ],
     }
+
+
+def tag_source(examples: list[dict], source: str) -> list[dict]:
+    """Record the qdx repo path an example came from, unless it already has one."""
+    for ex in examples:
+        if not ex["source"]:
+            ex["source"] = source
+    return examples
 
 
 def strip_frontmatter(md_text: str) -> tuple[str, str]:
@@ -345,11 +358,12 @@ def parse_docs_dir(docs_dir: Path) -> list[dict]:
         if path.name == "_index.md" and area:
             title = f"{title} overview"
 
+        page_examples: list[dict] = []
         for sec in split_markdown_sections(body, title):
             has_error_blocks = re.search(r"^```(error|stops)\s*$", sec["content"], re.M)
 
             if area == "errors" and has_error_blocks:
-                examples.extend(parse_error_section(sec))
+                page_examples.extend(parse_error_section(sec))
                 continue
 
             clean = clean_hugo_markdown(sec["content"])
@@ -360,10 +374,12 @@ def parse_docs_dir(docs_dir: Path) -> list[dict]:
                     if len(chunk) < MIN_DOC_SECTION_CHARS or len(chunk) > MAX_DOC_SECTION_CHARS:
                         continue
                     q = question if len(chunks) == 1 else f"{question} (part {i} of {len(chunks)})"
-                    examples.append(make_example("doc_qa", q, chunk))
+                    page_examples.append(make_example("doc_qa", q, chunk))
 
             if area != "errors":
-                examples.extend(parse_doc_code_blocks(sec))
+                page_examples.extend(parse_doc_code_blocks(sec))
+
+        examples.extend(tag_source(page_examples, f"docs/content/{page_file}"))
 
     return examples
 
@@ -622,6 +638,7 @@ def parse_qdx_sources(repo_root: Path) -> list[dict]:
             decls = parse_top_level_decls(content)
             if not decls:
                 continue
+            file_start = len(examples)
 
             type_decls = [
                 dc["text"]
@@ -704,6 +721,7 @@ def parse_qdx_sources(repo_root: Path) -> list[dict]:
                     f"```qdx\n{dc['text']}\n```",
                 )
 
+                ex["source"] = rel_path
                 if d == "compiler":
                     priority = (1 if dc["is_pub"] else 0) + (
                         2 if attached_tests else 0
@@ -711,6 +729,8 @@ def parse_qdx_sources(repo_root: Path) -> list[dict]:
                     compiler_fn_candidates.append((priority, rel_path, dc["name"], ex))
                 else:
                     examples.append(ex)
+
+            tag_source(examples[file_start:], rel_path)
 
     rng = random.Random(42)
     rng.shuffle(compiler_fn_candidates)
@@ -1077,7 +1097,7 @@ def validate_and_filter(examples: list[dict]) -> tuple[list[dict], dict]:
 QDX_REPO = "https://github.com/qdx-lang/qdx.git"
 
 
-def build_dataset(root: Path, out_path: Path, verify: bool = True):
+def build_dataset(root: Path, out_dir: Path, verify: bool = True, qdx_rev: str = ""):
     qdx_bin = root / "bootstrap" / "qdx" if verify else None
     if qdx_bin is not None and not qdx_bin.exists():
         qdx_bin = None
@@ -1100,8 +1120,11 @@ def build_dataset(root: Path, out_path: Path, verify: bool = True):
                 continue
             rel_name = case_file.relative_to(cases_dir).with_suffix("").as_posix()
             case_examples.extend(
-                parse_case_file(
-                    case_file.read_text(encoding="utf-8"), rel_name, libraries
+                tag_source(
+                    parse_case_file(
+                        case_file.read_text(encoding="utf-8"), rel_name, libraries
+                    ),
+                    f"tasks/cases/{rel_name}.case",
                 )
             )
         source_counts["tasks/cases"] = len(case_examples)
@@ -1115,27 +1138,133 @@ def build_dataset(root: Path, out_path: Path, verify: bool = True):
         )
 
     all_examples.extend(parse_qdx_sources(root))
-    all_examples.extend(build_curated_v2_examples(qdx_bin))
+    all_examples.extend(tag_source(build_curated_v2_examples(qdx_bin), "curated"))
 
     clean_examples, dropped = validate_and_filter(all_examples)
 
     rng = random.Random(42)
     rng.shuffle(clean_examples)
 
-    cat_counts: dict[str, int] = {}
-    with out_path.open("w", encoding="utf-8") as f:
-        for item in clean_examples:
-            cat = item["category"]
-            cat_counts[cat] = cat_counts.get(cat, 0) + 1
-            f.write(
-                json.dumps({"messages": item["messages"]}, ensure_ascii=False) + "\n"
-            )
-
-    print(f"Wrote {len(clean_examples)} clean v2 training examples to {out_path}")
-    print("Category breakdown:")
-    for cat, count in sorted(cat_counts.items()):
-        print(f"  {cat:22s}: {count}")
+    write_outputs(clean_examples, out_dir, qdx_rev or git_rev(root))
     print("Dropped:", dropped)
+
+
+def git_rev(root: Path) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True
+        )
+    except OSError:
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def split_of(source: str) -> str:
+    """Assign whole source files to one split, so near-identical examples never cross it."""
+    if source == "curated":
+        return "train"
+    bucket = int(hashlib.sha256(source.encode("utf-8")).hexdigest(), 16) % 100
+    return "validation" if bucket < VALIDATION_PERCENT else "train"
+
+
+def write_jsonl(path: Path, examples: list[dict]):
+    with path.open("w", encoding="utf-8") as f:
+        for ex in examples:
+            row = {
+                "messages": ex["messages"],
+                "category": ex["category"],
+                "source": ex["source"],
+            }
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def dataset_card(counts: dict[str, dict[str, int]], qdx_rev: str) -> str:
+    total = {split: sum(c[split] for c in counts.values()) for split in SPLITS}
+    rows = "\n".join(
+        f"| `{cat}` | {c['train']} | {c['validation']} |"
+        for cat, c in sorted(counts.items())
+    )
+    rev_line = (
+        f"Built from qdx commit [`{qdx_rev[:12]}`](https://github.com/qdx-lang/qdx/commit/{qdx_rev})."
+        if qdx_rev
+        else "Built from qdx `main`."
+    )
+    return f"""---
+pretty_name: qdx SFT
+language:
+- en
+- tr
+task_categories:
+- text-generation
+tags:
+- code
+- qdx
+- sft
+configs:
+- config_name: default
+  data_files:
+  - split: train
+    path: train.jsonl
+  - split: validation
+    path: validation.jsonl
+---
+
+# qdx SFT
+
+Chat-format fine-tuning examples for the [qdx](https://github.com/qdx-lang/qdx) programming language,
+generated by [qdx-dataset](https://github.com/qdx-lang/qdx-dataset) from the qdx documentation,
+test cases and source code. {rev_line}
+
+Every expected output comes from the qdx repository, where the documentation examples and test
+cases are compiled and run on each build.
+
+## Format
+
+Each line is one example:
+
+- `messages`: a system, a user and an assistant message
+- `category`: what kind of task the example is
+- `source`: the path in the qdx repository it was made from (`curated` for hand-written ones)
+
+```python
+from datasets import load_dataset
+
+ds = load_dataset("qdx-lang/qdx-sft")
+```
+
+The validation split holds whole source files (about {VALIDATION_PERCENT}%), so no file contributes to both splits.
+`qdx_dataset.jsonl` holds both splits together.
+
+## Categories
+
+| category | train | validation |
+| --- | ---: | ---: |
+{rows}
+| **total** | **{total['train']}** | **{total['validation']}** |
+"""
+
+
+def write_outputs(examples: list[dict], out_dir: Path, qdx_rev: str):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    by_split: dict[str, list[dict]] = {split: [] for split in SPLITS}
+    counts: dict[str, dict[str, int]] = {}
+    for ex in examples:
+        split = split_of(ex["source"])
+        by_split[split].append(ex)
+        counts.setdefault(ex["category"], {s: 0 for s in SPLITS})[split] += 1
+
+    write_jsonl(out_dir / "qdx_dataset.jsonl", examples)
+    for split, rows in by_split.items():
+        write_jsonl(out_dir / f"{split}.jsonl", rows)
+    (out_dir / "README.md").write_text(dataset_card(counts, qdx_rev), encoding="utf-8")
+
+    print(
+        f"Wrote {len(examples)} examples to {out_dir} "
+        f"({len(by_split['train'])} train, {len(by_split['validation'])} validation)"
+    )
+    print("Category breakdown (train / validation):")
+    for cat, c in sorted(counts.items()):
+        print(f"  {cat:22s}: {c['train']:5d} / {c['validation']}")
 
 
 def main():
@@ -1149,10 +1278,15 @@ def main():
         "--qdx", type=Path, help="use an existing qdx checkout instead of cloning"
     )
     parser.add_argument(
-        "--out",
+        "--qdx-rev",
+        default="",
+        help="qdx commit to name in the dataset card (default: read from the checkout)",
+    )
+    parser.add_argument(
+        "--out-dir",
         type=Path,
-        default=Path("qdx_dataset.jsonl"),
-        help="output file (default: qdx_dataset.jsonl)",
+        default=Path("dist"),
+        help="directory for qdx_dataset.jsonl, train.jsonl, validation.jsonl and README.md (default: dist)",
     )
     parser.add_argument(
         "--no-verify",
@@ -1163,7 +1297,7 @@ def main():
     verify = not args.no_verify
 
     if args.qdx is not None:
-        build_dataset(args.qdx, args.out, verify)
+        build_dataset(args.qdx, args.out_dir, verify, args.qdx_rev)
         return
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1172,7 +1306,7 @@ def main():
             ["git", "clone", "--depth", "1", "--branch", args.ref, QDX_REPO, str(root)],
             check=True,
         )
-        build_dataset(root, args.out, verify)
+        build_dataset(root, args.out_dir, verify, args.qdx_rev)
 
 
 if __name__ == "__main__":
