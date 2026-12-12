@@ -21,12 +21,23 @@ SYSTEM_PROMPT = (
     "do not invent list methods like `reduce`, `filter`, or `map` "
     "(use `match` on `nil()` and `cons(head, tail)` with tail recursion), "
     "`list[T]`, `maybe[T]` (`missing()`, `found(value: ...)`), and `result[T, E]` "
+    "(`ok(value: ...)`, `err(error: ...)`, with `?` to return an error early) "
     "are built into `core` so never redefine them, "
-    "and cross-directory declarations use `@dir` addresses with no imports."
+    "generic functions are written `fn name[T: trait](...)`, "
+    "and there are no imports: bare names resolve in the file's directory, then `core`, "
+    "then the root of `std`, and anything else uses a `name@dir/path` address."
 )
 
 MAX_TOTAL_CHARS = 12000
 MAX_COMPILER_FN_EXAMPLES = 350
+MAX_DOC_SECTION_CHARS = 5500
+MIN_DOC_SECTION_CHARS = 120
+
+DOC_SKIP_PAGES = {"project/changelog.md"}
+
+CASE_STREAMS = ("stdin", "stdout", "stderr")
+
+SOURCE_DIRS = ["core", "std", "engine", "examples", "tasks", "benches", "compiler"]
 
 
 def make_example(category: str, user_msg: str, assistant_msg: str) -> dict:
@@ -89,11 +100,15 @@ def format_qdx_files(files: dict[str, str]) -> str:
     return "\n\n".join(parts)
 
 
-def split_markdown_sections(body: str) -> list[dict]:
+def split_markdown_sections(body: str, page_title: str = "") -> list[dict]:
+    """Split a page into sections at `##`/`###` headings.
+
+    Text before the first heading belongs to a section named after the page,
+    since many pages are a single topic with no headings at all.
+    """
     sections = []
-    lines = body.splitlines()
     in_fence = False
-    current_h2 = ""
+    current_h2 = page_title
     current_h3 = ""
     buf: list[str] = []
 
@@ -102,6 +117,7 @@ def split_markdown_sections(body: str) -> list[dict]:
         if text and (current_h2 or current_h3):
             sections.append(
                 {
+                    "page": page_title,
                     "h2": current_h2,
                     "h3": current_h3,
                     "heading": current_h3 or current_h2,
@@ -109,7 +125,7 @@ def split_markdown_sections(body: str) -> list[dict]:
                 }
             )
 
-    for line in lines:
+    for line in body.splitlines():
         if line.strip().startswith("```"):
             in_fence = not in_fence
             buf.append(line)
@@ -133,148 +149,221 @@ def split_markdown_sections(body: str) -> list[dict]:
     return sections
 
 
-def parse_docs_dir(docs_dir: Path) -> list[dict]:
-    examples = []
-    doc_files = [
-        "start.md",
-        "language.md",
-        "differences.md",
-        "patterns.md",
-        "library.md",
-        "engine.md",
-        "commands.md",
-        "errors.md",
-    ]
-
-    code_block_re = re.compile(
-        r"```qdx[ \t]*\n(.*?)\n```(?:[ \t]*\n+```(output|status|error|stops)[ \t]*\n(.*?)\n```)?",
-        re.DOTALL,
-    )
-
-    for fname in doc_files:
-        path = docs_dir / fname
-        if not path.exists():
+def split_long_text(text: str, limit: int) -> list[str]:
+    """Split text at blank lines outside code fences into chunks of at most `limit` chars."""
+    blocks: list[str] = []
+    buf: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+        if not in_fence and not line.strip() and buf:
+            blocks.append("\n".join(buf).strip())
+            buf = []
             continue
-        raw = path.read_text(encoding="utf-8")
-        _, body = strip_frontmatter(raw)
-        sections = split_markdown_sections(body)
+        buf.append(line)
+    if buf:
+        blocks.append("\n".join(buf).strip())
 
-        for sec in sections:
-            heading = sec["heading"]
-            h2 = sec["h2"]
-            clean_content = clean_hugo_markdown(sec["content"])
+    chunks: list[str] = []
+    current = ""
+    for block in blocks:
+        if not block:
+            continue
+        candidate = f"{current}\n\n{block}" if current else block
+        if len(candidate) <= limit or not current:
+            current = candidate
+        else:
+            chunks.append(current)
+            current = block
+    if current:
+        chunks.append(current)
+    return chunks
 
-            if fname == "errors.md":
-                matches = list(code_block_re.finditer(sec["content"]))
-                for m in matches:
-                    code = m.group(1).strip()
-                    kind = m.group(2)
-                    expected = m.group(3).strip() if m.group(3) else None
-                    if not code or kind not in ("error", "stops") or not expected:
-                        continue
-                    after_text = clean_hugo_markdown(sec["content"][m.end() :])
-                    if "```qdx" in after_text:
-                        after_text = after_text.split("```qdx")[0].strip()
 
-                    err_label = (
-                        "compile-time error"
-                        if kind == "error"
-                        else "runtime stop message"
-                    )
-                    answer = f"```text\n{expected}\n```"
-                    if after_text:
-                        answer += f"\n\n{after_text}"
+def section_topic(sec: dict) -> str:
+    heading = sec["heading"]
+    page = sec["page"]
+    if sec["h3"] and sec["h2"] and sec["h2"] != page:
+        heading = f"{sec['h2']}: {sec['h3']}"
+    if page and heading != page:
+        return f"'{heading}' ({page})"
+    return f"'{heading}'"
 
-                    examples.append(
-                        make_example(
-                            "doc_error_explain",
-                            f"What {err_label} does the qdx compiler/runtime produce for this code, and how should it be fixed?\n\n"
-                            f"```qdx\n{code}\n```",
-                            answer,
-                        )
-                    )
+
+def doc_question(area: str, page_file: str, sec: dict) -> str:
+    topic = section_topic(sec)
+    if page_file == "guides/differences.md":
+        return f"In qdx, how do you handle '{sec['heading']}' when coming from other programming languages?"
+    if page_file == "guides/patterns.md":
+        return f"What is the idiomatic qdx pattern for '{sec['heading']}'? Show a complete example."
+    if page_file == "guides/engine.md":
+        return f"Explain {topic} in the qdx engine."
+    if area == "learn":
+        return f"I'm learning qdx. Explain {topic}."
+    if area == "language":
+        return f"What does the qdx language reference say about {topic}?"
+    if area == "library":
+        return f"Explain the qdx standard/core library section {topic} with examples."
+    if area == "tools":
+        return f"How does {topic} work in the qdx CLI?"
+    if area == "internals":
+        return f"How does the qdx compiler work internally regarding {topic}?"
+    if area == "project":
+        return f"What should I know about {topic} in the qdx project?"
+    if area == "errors":
+        return f"What does the qdx documentation say about the error {topic}?"
+    return f"Explain {topic} in the qdx programming language."
+
+
+DOC_BLOCK_RE = re.compile(
+    r"```qdx[ \t]*\n(.*?)\n```(?:[ \t]*\n+```(output|status|error|stops)[ \t]*\n(.*?)\n```)?",
+    re.DOTALL,
+)
+
+
+def error_label(kind: str) -> str:
+    return "compile-time error" if kind == "error" else "runtime stop message"
+
+
+def parse_error_section(sec: dict) -> list[dict]:
+    """An errors/ page section: heading is the message, then code, the message, and the fix."""
+    examples = []
+    raw = sec["content"]
+    for m in DOC_BLOCK_RE.finditer(raw):
+        code = m.group(1).strip()
+        kind = m.group(2)
+        expected = m.group(3).strip() if m.group(3) else None
+        if not code or kind not in ("error", "stops") or not expected:
+            continue
+        fix = clean_hugo_markdown(raw[m.end() :])
+        if "```qdx" in fix:
+            fix = fix.split("```qdx")[0].strip()
+
+        label = error_label(kind)
+        answer = f"```text\n{expected}\n```"
+        if fix:
+            answer += f"\n\n{fix}"
+        examples.append(
+            make_example(
+                "doc_error_explain",
+                f"What {label} does the qdx compiler/runtime produce for this code, and how should it be fixed?\n\n"
+                f"```qdx\n{code}\n```",
+                answer,
+            )
+        )
+
+        if fix:
+            examples.append(
+                make_example(
+                    "doc_error_lookup",
+                    f"I got this qdx {label}:\n\n```text\n{expected}\n```\n\n"
+                    "What kind of code causes it, and how do I fix it?",
+                    f"Code like this produces it:\n\n```qdx\n{code}\n```\n\n{fix}",
+                )
+            )
+    return examples
+
+
+def parse_doc_code_blocks(sec: dict) -> list[dict]:
+    examples = []
+    raw = sec["content"]
+    heading = sec["heading"]
+    for m in DOC_BLOCK_RE.finditer(raw):
+        code = m.group(1).strip()
+        kind = m.group(2)
+        expected = m.group(3).strip() if m.group(3) else None
+        if not code:
+            continue
+
+        if kind in ("error", "stops") and expected:
+            examples.append(
+                make_example(
+                    "doc_error_explain",
+                    f"What {error_label(kind)} does the qdx compiler/runtime produce for this code?\n\n"
+                    f"```qdx\n{code}\n```",
+                    f"```text\n{expected}\n```",
+                )
+            )
+            continue
+
+        if kind not in ("output", "status") or expected is None:
+            continue
+
+        before_prose = clean_hugo_markdown(raw[: m.start()])
+        if "```" in before_prose:
+            before_prose = before_prose.rsplit("```", 1)[1]
+        paragraphs = [p.strip() for p in before_prose.split("\n\n") if p.strip()]
+        context_para = paragraphs[-1] if paragraphs else ""
+        if len(context_para) > 350:
+            context_para = context_para[:347].rsplit(" ", 1)[0] + "..."
+
+        label = "standard output (stdout)" if kind == "output" else "exit status"
+        examples.append(
+            make_example(
+                "doc_predict",
+                f"What is the {label} when the following qdx program is compiled and run?\n\n"
+                f"```qdx\n{code}\n```",
+                f"```text\n{expected}\n```",
+            )
+        )
+
+        if "fn main" not in code:
+            continue
+        ctx = f"Topic: {heading}"
+        if sec["page"] and sec["page"] != heading:
+            ctx += f" ({sec['page']})"
+        if context_para:
+            ctx += f"\nContext: {context_para}"
+        if kind == "output":
+            prompt = (
+                "Write a complete qdx program illustrating the following topic that prints the exact stdout below.\n\n"
+                f"{ctx}\n\n"
+                f"Expected stdout:\n```text\n{expected}\n```"
+            )
+        else:
+            prompt = (
+                f"Write a complete qdx program illustrating the following topic that exits with status `{expected}`.\n\n"
+                f"{ctx}"
+            )
+        examples.append(make_example("doc_codegen", prompt, f"```qdx\n{code}\n```"))
+    return examples
+
+
+def parse_docs_dir(docs_dir: Path) -> list[dict]:
+    """Walk docs/content: one folder per area (learn, language, guides, library, tools, errors, ...)."""
+    examples = []
+    for path in sorted(docs_dir.rglob("*.md")):
+        page_file = path.relative_to(docs_dir).as_posix()
+        if page_file in DOC_SKIP_PAGES:
+            continue
+        area = page_file.split("/")[0] if "/" in page_file else ""
+
+        title, body = strip_frontmatter(path.read_text(encoding="utf-8"))
+        if not title:
+            title = path.stem.replace("-", " ")
+        if path.name == "_index.md" and area:
+            title = f"{title} overview"
+
+        for sec in split_markdown_sections(body, title):
+            has_error_blocks = re.search(r"^```(error|stops)\s*$", sec["content"], re.M)
+
+            if area == "errors" and has_error_blocks:
+                examples.extend(parse_error_section(sec))
                 continue
 
-            if len(clean_content) >= 120 and len(clean_content) <= 5500:
-                if fname == "differences.md":
-                    q = f"In qdx, how do you handle '{heading}' when coming from other programming languages?"
-                elif fname == "patterns.md":
-                    q = f"What is the idiomatic qdx pattern for '{heading}'? Show a complete example."
-                elif fname == "commands.md":
-                    q = f"How does `{heading}` work in the qdx CLI?"
-                elif fname == "library.md":
-                    q = f"Explain the qdx standard/core library section '{heading}' with examples."
-                elif fname == "engine.md":
-                    q = f"Explain '{heading}' in the qdx engine."
-                else:
-                    topic = f"{h2}: {heading}" if sec["h3"] and h2 else heading
-                    q = f"Explain {topic} in the qdx programming language."
+            clean = clean_hugo_markdown(sec["content"])
+            if len(clean) >= MIN_DOC_SECTION_CHARS:
+                question = doc_question(area, page_file, sec)
+                chunks = split_long_text(clean, MAX_DOC_SECTION_CHARS)
+                for i, chunk in enumerate(chunks, 1):
+                    if len(chunk) < MIN_DOC_SECTION_CHARS or len(chunk) > MAX_DOC_SECTION_CHARS:
+                        continue
+                    q = question if len(chunks) == 1 else f"{question} (part {i} of {len(chunks)})"
+                    examples.append(make_example("doc_qa", q, chunk))
 
-                examples.append(make_example("doc_qa", q, clean_content))
-
-            for m in code_block_re.finditer(sec["content"]):
-                code = m.group(1).strip()
-                kind = m.group(2)
-                expected = m.group(3).strip() if m.group(3) else None
-                if not code:
-                    continue
-
-                if kind in ("error", "stops") and expected:
-                    err_label = (
-                        "compile-time error"
-                        if kind == "error"
-                        else "runtime stop message"
-                    )
-                    examples.append(
-                        make_example(
-                            "doc_error_explain",
-                            f"What {err_label} does the qdx compiler/runtime produce for this code?\n\n"
-                            f"```qdx\n{code}\n```",
-                            f"```text\n{expected}\n```",
-                        )
-                    )
-                    continue
-
-                if kind in ("output", "status") and expected is not None:
-                    before_prose = clean_hugo_markdown(sec["content"][: m.start()])
-                    first_para = (
-                        before_prose.split("\n\n")[0].strip() if before_prose else ""
-                    )
-                    if len(first_para) > 350:
-                        first_para = first_para[:347].rsplit(" ", 1)[0] + "..."
-
-                    label = (
-                        "standard output (stdout)"
-                        if kind == "output"
-                        else "exit status"
-                    )
-                    examples.append(
-                        make_example(
-                            "doc_predict",
-                            f"What is the {label} when the following qdx program is compiled and run?\n\n"
-                            f"```qdx\n{code}\n```",
-                            f"```text\n{expected}\n```",
-                        )
-                    )
-
-                    if "fn main" in code:
-                        ctx = f"Topic: {heading}"
-                        if first_para:
-                            ctx += f"\nContext: {first_para}"
-                        if kind == "output":
-                            prompt = (
-                                f"Write a complete qdx program illustrating the following topic that prints the exact stdout below.\n\n"
-                                f"{ctx}\n\n"
-                                f"Expected stdout:\n```text\n{expected}\n```"
-                            )
-                        else:
-                            prompt = (
-                                f"Write a complete qdx program illustrating the following topic that exits with status `{expected}`.\n\n"
-                                f"{ctx}"
-                            )
-                        examples.append(
-                            make_example("doc_codegen", prompt, f"```qdx\n{code}\n```")
-                        )
+            if area != "errors":
+                examples.extend(parse_doc_code_blocks(sec))
 
     return examples
 
@@ -339,8 +428,9 @@ def parse_case_file(
     files = {
         k: "\n".join(v).strip()
         for k, v in sections.items()
-        if k not in ("stdout", "stderr") and "\n".join(v).strip()
+        if k not in CASE_STREAMS and "\n".join(v).strip()
     }
+    stdin = "\n".join(sections.get("stdin", [])).strip()
     stdout = "\n".join(sections.get("stdout", [])).strip()
     stderr = "\n".join(sections.get("stderr", [])).strip()
 
@@ -355,6 +445,8 @@ def parse_case_file(
     all_context_files = {**lib_files, **files}
     formatted_input_files = format_qdx_files(all_context_files)
     formatted_target_files = format_qdx_files(files)
+    if stdin:
+        formatted_input_files += f"\n\nStandard input:\n```text\n{stdin}\n```"
 
     is_error_case = bool(stderr)
 
@@ -399,6 +491,8 @@ def parse_case_file(
                 f"Command: `{cmd_line}`",
                 f"Expected exit: `{exit_line}`",
             ]
+            if stdin:
+                spec_parts.append(f"Standard input:\n```text\n{stdin}\n```")
             if stdout:
                 spec_parts.append(f"Expected stdout:\n```text\n{stdout}\n```")
             if lib_files:
@@ -418,80 +512,93 @@ def parse_case_file(
     return examples
 
 
+TOP_LEVEL_DECL_RE = re.compile(
+    r"^(pub\s+)?(opaque\s+)?"
+    r"(fn|record|union|const|trait|impl|component|world|test|ambient|extern|target)\b"
+    r"(?:\[[^\]]*\])?\s*(?:mut\s+)?([A-Za-z_]\w*)"
+)
+
+# Declarations that end at the end of their line unless a bracket is still open.
+LINE_DECL_KINDS = ("const", "ambient")
+
+# Blocks that group other declarations (`extern qdx { ... }`, `target os { ... }`).
+# They are skipped whole: their inner declarations are platform glue without bodies.
+GROUPING_KINDS = ("extern", "target")
+
+
+def scan_decl_end(lines: list[str], start_idx: int, kind: str) -> int:
+    """Return the index of the last line of the declaration starting at `start_idx`."""
+    depth = 0
+    seen_brace = False
+    in_str = False
+    in_char = False
+    escape = False
+    end_idx = start_idx
+
+    while end_idx < len(lines):
+        for ch in lines[end_idx]:
+            if escape:
+                escape = False
+                continue
+            if in_str:
+                if ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if in_char:
+                if ch == "\\":
+                    escape = True
+                elif ch == "'":
+                    in_char = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "'":
+                in_char = True
+            elif ch in "{[(":
+                depth += 1
+                if ch == "{":
+                    seen_brace = True
+            elif ch in "}])":
+                depth -= 1
+
+        if depth <= 0 and (seen_brace or kind in LINE_DECL_KINDS):
+            break
+        end_idx += 1
+
+    return min(end_idx, len(lines) - 1)
+
+
 def parse_top_level_decls(source: str) -> list[dict]:
+    """Find declarations that start in column 0 and return their full text and signature."""
     decls = []
     lines = source.splitlines(keepends=True)
     idx = 0
     while idx < len(lines):
-        stripped = lines[idx].strip()
-        if not stripped:
-            idx += 1
-            continue
-
-        m = re.match(
-            r"^(pub\s+)?(fn|record|union|const|trait|impl|component|world|test)\s+([A-Za-z_]\w*)",
-            stripped,
-        )
+        m = TOP_LEVEL_DECL_RE.match(lines[idx])
         if not m:
             idx += 1
             continue
 
-        is_pub = bool(m.group(1))
-        kind = m.group(2)
-        name = m.group(3)
-        start_idx = idx
+        kind = m.group(3)
+        end_idx = scan_decl_end(lines, idx, kind)
+        if kind in GROUPING_KINDS:
+            idx = end_idx + 1
+            continue
 
-        depth = 0
-        seen_brace = False
-        in_str = False
-        in_char = False
-        escape = False
-        end_idx = idx
-
-        while end_idx < len(lines):
-            for ch in lines[end_idx]:
-                if escape:
-                    escape = False
-                    continue
-                if in_str:
-                    if ch == "\\":
-                        escape = True
-                    elif ch == '"':
-                        in_str = False
-                    continue
-                if in_char:
-                    if ch == "\\":
-                        escape = True
-                    elif ch == "'":
-                        in_char = False
-                    continue
-                if ch == '"':
-                    in_str = True
-                elif ch == "'":
-                    in_char = True
-                elif ch == "{":
-                    depth += 1
-                    seen_brace = True
-                elif ch == "}":
-                    depth -= 1
-
-            if kind == "const" and not seen_brace and depth == 0:
-                break
-            if seen_brace and depth == 0:
-                break
-            end_idx += 1
-
-        decl_text = "".join(lines[start_idx : end_idx + 1]).strip()
+        decl_text = "".join(lines[idx : end_idx + 1]).strip()
         sig = decl_text.split("{", 1)[0].strip() if "{" in decl_text else decl_text
 
         decls.append(
             {
                 "kind": kind,
-                "name": name,
-                "is_pub": is_pub,
+                "name": m.group(4),
+                "is_pub": bool(m.group(1)),
+                "is_opaque": bool(m.group(2)),
                 "signature": sig,
                 "text": decl_text,
-                "line_count": end_idx - start_idx + 1,
+                "line_count": end_idx - idx + 1,
             }
         )
         idx = end_idx + 1
@@ -503,8 +610,7 @@ def parse_qdx_sources(repo_root: Path) -> list[dict]:
     examples = []
     compiler_fn_candidates = []
 
-    dirs = ["core", "std", "engine", "examples", "compiler"]
-    for d in dirs:
+    for d in SOURCE_DIRS:
         base = repo_root / d
         if not base.exists():
             continue
@@ -521,7 +627,7 @@ def parse_qdx_sources(repo_root: Path) -> list[dict]:
                 dc["text"]
                 for dc in decls
                 if dc["kind"]
-                in ("record", "union", "const", "trait", "component", "world")
+                in ("record", "union", "const", "trait", "component", "world", "ambient")
             ]
             fn_sigs = [dc["signature"] for dc in decls if dc["kind"] == "fn"]
 
@@ -616,14 +722,20 @@ def parse_qdx_sources(repo_root: Path) -> list[dict]:
 
 
 def verify_qdx_code(qdx_bin: Path, code: str, expected_stdout: str | None = None, expected_exit: int | None = None):
-    """Compile and run a curated qdx program with the real compiler to guarantee 100% accuracy."""
-    with tempfile.NamedTemporaryFile("w", suffix=".qdx", delete=False, encoding="utf-8") as tf:
-        tf.write(code)
-        tpath = Path(tf.name)
-    try:
-        proc = subprocess.run([str(qdx_bin), "run", str(tpath)], capture_output=True, text=True, timeout=30)
-    finally:
-        tpath.unlink(missing_ok=True)
+    """Compile and run a curated qdx program with the real compiler to guarantee 100% accuracy.
+
+    The program is written as `main.qdx` in a fresh workspace and run from there, since
+    qdx reads program paths relative to the workspace; `core` is found beside the compiler.
+    """
+    with tempfile.TemporaryDirectory() as workspace:
+        (Path(workspace) / "main.qdx").write_text(code, encoding="utf-8")
+        proc = subprocess.run(
+            [str(qdx_bin.resolve()), "run", "main.qdx"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=workspace,
+        )
     if proc.stderr:
         raise AssertionError(f"Curated qdx code failed to compile/run:\n{code}\nSTDERR: {proc.stderr}")
     if expected_exit is not None and proc.returncode != expected_exit:
@@ -883,8 +995,9 @@ fn main() -> i64 {
             "How do modules and imports work in qdx? Give a short example.",
             "qdx has **no `import` statements**. Every **directory** is a module:\n\n"
             "- All `.qdx` files inside the **same directory** share their declarations directly with **no `@` address** needed.\n"
-            "- Declarations from `core` (such as `list[T]`, `maybe[T]`, `result[T, E]`, `len`, `to_text`) are also available everywhere without an address.\n"
-            "- To reference a `pub` declaration from **another directory**, write `name@dir` or `name@dir/subdir` (the path is always a **directory** path, never a file name).\n\n"
+            "- A bare name is looked up in the file's own directory, then in `core` (such as `list[T]`, `maybe[T]`, `result[T, E]`, `len`, `to_text`), then in the root of `std` (the files directly in `std/`). The first place that declares it wins.\n"
+            "- To reference a `pub` declaration from **another directory**, write `name@dir` or `name@dir/subdir` (the path is always a **directory** path written from the workspace, never a file name), as in `read_file@std/io(path)`.\n"
+            "- `core` names are always written bare; `hasher@core` is refused.\n\n"
             "Example (`math/calc.qdx` and `app/main.qdx`):\n\n"
             "File: `math/calc.qdx`\n```qdx\npub fn square(n: i64) -> i64 { n * n }\n```\n\n"
             "File: `app/main.qdx`\n```qdx\nfn main() -> i64 { square@math(7) }\n```",
@@ -919,7 +1032,8 @@ fn main() -> i64 {
             "QDX dilinde modüller ve dosyalar arası erişim nasıl çalışır?",
             "QDX'te `import` anahtar kelimesi yoktur; her **klasör** bir modüldür:\n\n"
             "- **Aynı klasördeki** tüm `.qdx` dosyaları birbirinin tanımlarını doğrudan görür (`@` gerekmez).\n"
-            "- `core` kütüphanesindeki tipler (`list[T]`, `maybe[T]`, `result[T, E]`) her yerden doğrudan erişilebilirdir.\n"
+            "- Adressiz (çıplak) bir isim önce dosyanın kendi klasöründe, sonra `core` içinde (`list[T]`, `maybe[T]`, `result[T, E]`), en son da `std` kökündeki (doğrudan `std/` altındaki) dosyalarda aranır; ilk bulunan kazanır.\n"
+            "- `core` isimleri her zaman adressiz yazılır; `hasher@core` reddedilir.\n"
             "- **Başka bir klasördeki** `pub` bir tanıma erişmek için dosya adı değil **klasör yolu** ile `isim@klasor` veya `isim@ust/alt` yazılır (ör. `step@engine/physics`).",
         ),
     ]
@@ -963,29 +1077,42 @@ def validate_and_filter(examples: list[dict]) -> tuple[list[dict], dict]:
 QDX_REPO = "https://github.com/qdx-lang/qdx.git"
 
 
-def build_dataset(root: Path, out_path: Path):
-    qdx_bin = root / "bootstrap" / "qdx"
-    if not qdx_bin.exists():
+def build_dataset(root: Path, out_path: Path, verify: bool = True):
+    qdx_bin = root / "bootstrap" / "qdx" if verify else None
+    if qdx_bin is not None and not qdx_bin.exists():
         qdx_bin = None
 
     all_examples: list[dict] = []
+    source_counts: dict[str, int] = {}
 
     docs_dir = root / "docs" / "content"
     if docs_dir.exists():
-        all_examples.extend(parse_docs_dir(docs_dir))
+        doc_examples = parse_docs_dir(docs_dir)
+        source_counts["docs/content"] = len(doc_examples)
+        all_examples.extend(doc_examples)
 
     cases_dir = root / "tasks" / "cases"
     if cases_dir.exists():
         libraries = load_case_libraries(cases_dir)
+        case_examples: list[dict] = []
         for case_file in sorted(cases_dir.rglob("*.case")):
             if "libraries" in case_file.relative_to(cases_dir).parts:
                 continue
             rel_name = case_file.relative_to(cases_dir).with_suffix("").as_posix()
-            all_examples.extend(
+            case_examples.extend(
                 parse_case_file(
                     case_file.read_text(encoding="utf-8"), rel_name, libraries
                 )
             )
+        source_counts["tasks/cases"] = len(case_examples)
+        all_examples.extend(case_examples)
+
+    empty_sources = [name for name, count in source_counts.items() if count == 0]
+    if empty_sources:
+        raise SystemExit(
+            f"No examples were extracted from {', '.join(empty_sources)} in {root}; "
+            "the qdx repo layout has probably changed and build_dataset.py needs updating."
+        )
 
     all_examples.extend(parse_qdx_sources(root))
     all_examples.extend(build_curated_v2_examples(qdx_bin))
@@ -1027,10 +1154,16 @@ def main():
         default=Path("qdx_dataset.jsonl"),
         help="output file (default: qdx_dataset.jsonl)",
     )
+    parser.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="skip compiling and running the curated examples with bootstrap/qdx",
+    )
     args = parser.parse_args()
+    verify = not args.no_verify
 
     if args.qdx is not None:
-        build_dataset(args.qdx, args.out)
+        build_dataset(args.qdx, args.out, verify)
         return
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1039,7 +1172,7 @@ def main():
             ["git", "clone", "--depth", "1", "--branch", args.ref, QDX_REPO, str(root)],
             check=True,
         )
-        build_dataset(root, args.out)
+        build_dataset(root, args.out, verify)
 
 
 if __name__ == "__main__":
