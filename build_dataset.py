@@ -21,7 +21,7 @@ SYSTEM_PROMPT = (
     "always write dot-called methods as top-level `fn name(self: Type, ...)`), "
     "do not invent list methods like `reduce`, `filter`, or `map` "
     "(use `match` on `nil()` and `cons(head, tail)` with tail recursion), "
-    "`list[T]`, `maybe[T]` (`missing()`, `found(value: ...)`), and `result[T, E]` "
+    "`list[T]`, `option[T]` (`none()`, `some(value: ...)`), and `result[T, E]` "
     "(`ok(value: ...)`, `err(error: ...)`, with `?` to return an error early) "
     "are built into `core` so never redefine them, "
     "generic functions are written `fn name[T: trait](...)`, "
@@ -772,7 +772,7 @@ def build_curated_v2_examples(qdx_bin: Path | None) -> list[dict]:
       - `+` is only for numbers; `++` is for bytes/lists with explicit `.to_text()`
       - `and`/`or`/`not` instead of `&&`/`||`/`!`
       - No `.reduce()`/`.filter()`/`.map()` hallucinations; use tail recursion + `match`
-      - Do not redefine `core` types (`list[T]`, `maybe[T]`, `result[T, E]`)
+      - Do not redefine `core` types (`list[T]`, `option[T]`, `result[T, E]`)
       - Accurate module/directory `@path` rules & tail-call stack semantics
     """
     examples: list[dict] = []
@@ -867,27 +867,27 @@ fn main() -> i64 {
             0,
         ),
         (
-            "Fix this qdx program that uses `maybe[i64]`:\n\n"
-            "```qdx\nunion maybe[T] { missing(), found(value: T) }\n\n"
-            "fn first_positive(self: list[i64]) -> maybe[i64] {\n"
-            "  match self {\n    nil() => missing(),\n    cons(head, tail) => if head > 0 { found(value: head) } else { tail.first_positive() }\n  }\n}\n\n"
+            "Fix this qdx program that uses `option[i64]`:\n\n"
+            "```qdx\nunion option[T] { none(), some(value: T) }\n\n"
+            "fn first_positive(self: list[i64]) -> option[i64] {\n"
+            "  match self {\n    nil() => none(),\n    cons(head, tail) => if head > 0 { some(value: head) } else { tail.first_positive() }\n  }\n}\n\n"
             "fn main() -> i64 {\n  print([-2, -5, 8, 3].first_positive().unwrap() ++ \"\\n\")\n}\n```",
             "Two issues:\n"
-            "1. `maybe[T]` is already built into `core`, so do not redefine it.\n"
-            "2. `unwrap()` returns `i64` here; convert it with `.to_text()` (or `match` on `missing()`/`found(value)`) before `++`.\n\n"
+            "1. `option[T]` is already built into `core`, so do not redefine it.\n"
+            "2. `unwrap()` returns `i64` here; convert it with `.to_text()` (or `match` on `none()`/`some(value)`) before `++`.\n\n"
             "Fixed code:\n```qdx\n{code}\n```",
-            """fn first_positive(self: list[i64]) -> maybe[i64] {
+            """fn first_positive(self: list[i64]) -> option[i64] {
   match self {
-    nil() => missing(),
+    nil() => none(),
     cons(head, tail) =>
-      if head > 0 { found(value: head) } else { tail.first_positive() }
+      if head > 0 { some(value: head) } else { tail.first_positive() }
   }
 }
 
 fn main() -> i64 {
   match [-2, -5, 8, 3].first_positive() {
-    missing() => print("none\\n"),
-    found(value) => print(value.to_text() ++ "\\n")
+    none() => print("none\\n"),
+    some(value) => print(value.to_text() ++ "\\n")
   }
 }""",
             "8\n",
@@ -947,7 +947,7 @@ fn main() -> i64 {
             0,
         ),
         (
-            "Write a complete qdx program with a function `min_of(self: list[i64]) -> maybe[i64]` using built-in `maybe[T]` from `core`, and print the minimum of `[9, 3, 14, 5]` followed by a newline.",
+            "Write a complete qdx program with a function `min_of(self: list[i64]) -> option[i64]` using built-in `option[T]` from `core`, and print the minimum of `[9, 3, 14, 5]` followed by a newline.",
             "```qdx\n{code}\n```",
             """fn min_acc(self: list[i64], best: i64) -> i64 {
   match self {
@@ -957,17 +957,17 @@ fn main() -> i64 {
   }
 }
 
-fn min_of(self: list[i64]) -> maybe[i64] {
+fn min_of(self: list[i64]) -> option[i64] {
   match self {
-    nil() => missing(),
-    cons(head, tail) => found(value: tail.min_acc(head))
+    nil() => none(),
+    cons(head, tail) => some(value: tail.min_acc(head))
   }
 }
 
 fn main() -> i64 {
   match [9, 3, 14, 5].min_of() {
-    missing() => print("empty\\n"),
-    found(value) => print(value.to_text() ++ "\\n")
+    none() => print("empty\\n"),
+    some(value) => print(value.to_text() ++ "\\n")
   }
 }""",
             "3\n",
@@ -1015,7 +1015,7 @@ fn main() -> i64 {
             "How do modules and imports work in qdx? Give a short example.",
             "qdx has **no `import` statements**. Every **directory** is a module:\n\n"
             "- All `.qdx` files inside the **same directory** share their declarations directly with **no `@` address** needed.\n"
-            "- A bare name is looked up in the file's own directory, then in `core` (such as `list[T]`, `maybe[T]`, `result[T, E]`, `len`, `to_text`), then in the root of `std` (the files directly in `std/`). The first place that declares it wins.\n"
+            "- A bare name is looked up in the file's own directory, then in `core` (such as `list[T]`, `option[T]`, `result[T, E]`, `len`, `to_text`), then in the root of `std` (the files directly in `std/`). The first place that declares it wins.\n"
             "- To reference a `pub` declaration from **another directory**, write `name@dir` or `name@dir/subdir` (the path is always a **directory** path written from the workspace, never a file name), as in `read_file@std/io(path)`.\n"
             "- `core` names are always written bare; `hasher@core` is refused.\n\n"
             "Example (`math/calc.qdx` and `app/main.qdx`):\n\n"
@@ -1052,7 +1052,7 @@ fn main() -> i64 {
             "QDX dilinde modüller ve dosyalar arası erişim nasıl çalışır?",
             "QDX'te `import` anahtar kelimesi yoktur; her **klasör** bir modüldür:\n\n"
             "- **Aynı klasördeki** tüm `.qdx` dosyaları birbirinin tanımlarını doğrudan görür (`@` gerekmez).\n"
-            "- Adressiz (çıplak) bir isim önce dosyanın kendi klasöründe, sonra `core` içinde (`list[T]`, `maybe[T]`, `result[T, E]`), en son da `std` kökündeki (doğrudan `std/` altındaki) dosyalarda aranır; ilk bulunan kazanır.\n"
+            "- Adressiz (çıplak) bir isim önce dosyanın kendi klasöründe, sonra `core` içinde (`list[T]`, `option[T]`, `result[T, E]`), en son da `std` kökündeki (doğrudan `std/` altındaki) dosyalarda aranır; ilk bulunan kazanır.\n"
             "- `core` isimleri her zaman adressiz yazılır; `hasher@core` reddedilir.\n"
             "- **Başka bir klasördeki** `pub` bir tanıma erişmek için dosya adı değil **klasör yolu** ile `isim@klasor` veya `isim@ust/alt` yazılır (ör. `step@engine/physics`).",
         ),
