@@ -786,7 +786,7 @@ def build_curated_v2_examples(qdx_bin: Path | None) -> list[dict]:
             "fn main() -> i64 {\n  let h = hero(name: \"aria\", hp: 40).heal(25);\n  print(h.hp ++ \"\\n\")\n}\n```",
             "Two errors:\n"
             "1. `impl` in qdx is only for traits (`impl trait for type`), never for inherent methods. Define dot-called methods as top-level functions whose first parameter is `self`.\n"
-            "2. `++` joins `bytes`, not `i64`. Convert `h.hp` with `.to_text()`.\n\n"
+            "2. `print` takes a compile-time template string (and adds a newline), so write `print(\"{}\", h.hp)` instead of concatenating with `++`.\n\n"
             "Fixed code:\n```qdx\n{code}\n```",
             """record hero { name: bytes, hp: i64 }
 
@@ -796,7 +796,7 @@ fn heal(self: hero, amount: i64) -> hero {
 
 fn main() -> i64 {
   let h = hero(name: "aria", hp: 40).heal(25);
-  print(h.hp.to_text() ++ "\\n")
+  print("{}", h.hp)
 }""",
             "65\n",
             0,
@@ -809,7 +809,7 @@ fn main() -> i64 {
             "Three errors:\n"
             "1. Remove `impl item { ... }`; define `fn worth(self: item) -> i64` at top level.\n"
             "2. Remove the trailing comma after the last `match` arm.\n"
-            "3. Convert the `i64` sum to `bytes` with `.to_text()` before `++`.\n\n"
+            "3. Pass a format template to `print`, as in `print(\"{total}\")`.\n\n"
             "Fixed code:\n```qdx\n{code}\n```",
             """union item { coin(value: i64), gem(weight: i64, mult: i64) }
 
@@ -822,7 +822,7 @@ fn worth(self: item) -> i64 {
 
 fn main() -> i64 {
   let total = coin(value: 6).worth() + gem(weight: 4, mult: 5).worth();
-  print(total.to_text() ++ "\\n")
+  print("{total}")
 }""",
             "26\n",
             0,
@@ -830,14 +830,13 @@ fn main() -> i64 {
         (
             "Why does this qdx code fail to compile, and how do I fix it?\n\n"
             "```qdx\nfn main() -> i64 {\n  let x = 10;\n  if true && x > 5 { print(\"x = \" + x) } else { 0 }\n}\n```",
-            "Three errors:\n"
+            "Two errors:\n"
             "1. `&&` is written `and` in qdx (likewise `||` is `or` and `!` is `not`).\n"
-            "2. `+` is only for numbers; joining `bytes` uses `++`.\n"
-            "3. Numbers do not convert to `bytes` automatically; call `x.to_text()`.\n\n"
+            "2. `+` is only for numbers; use `print`'s template syntax `print(\"x = {x}\")` (or `++` with `.to_text()` when building `bytes`).\n\n"
             "Fixed code:\n```qdx\n{code}\n```",
             """fn main() -> i64 {
   let x = 10;
-  if true and x > 5 { print("x = " ++ x.to_text() ++ "\\n") } else { 0 }
+  if true and x > 5 { print("x = {x}") } else { 0 }
 }""",
             "x = 10\n",
             0,
@@ -845,11 +844,10 @@ fn main() -> i64 {
         (
             "Fix this qdx code that tries to filter and sum a list:\n\n"
             "```qdx\n// sum positive numbers\nfn main() -> i64 {\n  let nums = [-3, 4, -1, 6, 5];\n  let s = nums.filter(|x| x > 0).reduce(0, |a, b| a + b);\n  print(s.to_string() + \"\\n\")\n}\n```",
-            "Four errors:\n"
+            "Three errors:\n"
             "1. qdx has no comments (`//` is a syntax error).\n"
-            "2. `list[T]` does not have `.filter()` or `.reduce()`; write a tail-recursive function matching `nil()` and `cons(head, tail)`.\n"
-            "3. Number-to-bytes conversion is `.to_text()`, not `.to_string()`.\n"
-            "4. String/bytes concatenation uses `++`, not `+`.\n\n"
+            "2. `list[T]` uses `.filtered(...)` / `.folded(...)` (or a tail-recursive function matching `nil()` and `cons(head, tail)`), not `.filter()` / `.reduce()`.\n"
+            "3. `print` takes a template string and adds a newline, as in `print(\"{}\", ...)` (and there is no `.to_string()`).\n\n"
             "Fixed code:\n```qdx\n{code}\n```",
             """fn sum_positive(self: list[i64], acc: i64) -> i64 {
   match self {
@@ -861,7 +859,7 @@ fn main() -> i64 {
 
 fn main() -> i64 {
   let nums = [-3, 4, -1, 6, 5];
-  print(nums.sum_positive(0).to_text() ++ "\\n")
+  print("{}", nums.sum_positive(0))
 }""",
             "15\n",
             0,
@@ -874,7 +872,7 @@ fn main() -> i64 {
             "fn main() -> i64 {\n  print([-2, -5, 8, 3].first_positive().unwrap() ++ \"\\n\")\n}\n```",
             "Two issues:\n"
             "1. `option[T]` is already built into `core`, so do not redefine it.\n"
-            "2. `unwrap()` returns `i64` here; convert it with `.to_text()` (or `match` on `none()`/`some(value)`) before `++`.\n\n"
+            "2. `print` takes a template string and adds a newline (`print(\"{value}\")`, `print(\"none\")`), not `++`.\n\n"
             "Fixed code:\n```qdx\n{code}\n```",
             """fn first_positive(self: list[i64]) -> option[i64] {
   match self {
@@ -886,8 +884,8 @@ fn main() -> i64 {
 
 fn main() -> i64 {
   match [-2, -5, 8, 3].first_positive() {
-    none() => print("none\\n"),
-    some(value) => print(value.to_text() ++ "\\n")
+    none() => print("none"),
+    some(value) => print("{value}")
   }
 }""",
             "8\n",
@@ -904,7 +902,7 @@ fn main() -> i64 {
 }
 
 fn main() -> i64 {
-  print(sum_odd(1, 10, 0).to_text() ++ "\\n")
+  print("{}", sum_odd(1, 10, 0))
 }""",
             "25\n",
             0,
@@ -921,7 +919,7 @@ fn advance(self: counter, times: i64) -> counter {
 
 fn main() -> i64 {
   let c = counter(value: 10, step: 3).advance(4);
-  print(c.value.to_text() ++ "\\n")
+  print("{}", c.value)
 }""",
             "22\n",
             0,
@@ -941,7 +939,7 @@ fn eval(self: expr) -> i64 {
 
 fn main() -> i64 {
   let res = add(left: 3, right: 4).eval() + mul(left: 5, right: 6).eval();
-  print(res.to_text() ++ "\\n")
+  print("{res}")
 }""",
             "37\n",
             0,
@@ -966,8 +964,8 @@ fn min_of(self: list[i64]) -> option[i64] {
 
 fn main() -> i64 {
   match [9, 3, 14, 5].min_of() {
-    none() => print("empty\\n"),
-    some(value) => print(value.to_text() ++ "\\n")
+    none() => print("empty"),
+    some(value) => print("{value}")
   }
 }""",
             "3\n",
@@ -987,7 +985,7 @@ fn main() -> i64 {
 
 fn main() -> i64 {
   let kept = [4, 15, 8, 23, 11, 2].above(10);
-  print(kept.len().to_text() ++ "\\n")
+  print("{}", kept.len())
 }""",
             "3\n",
             0,
@@ -1032,14 +1030,14 @@ fn main() -> i64 {
         (
             "What are the operator rules for `+`, `++`, and booleans in qdx?",
             "- **`+`, `-`, `*`, `/`, `%`:** Only work on numbers of the **same** integer type (e.g. two `i64`s). Never mix types or use `+` on `bytes`.\n"
-            "- **`++`:** Concatenates two `bytes` values or two `list[T]` values. To include a number in `bytes`, convert it explicitly with `.to_text()` (there is no `.to_string()` or string interpolation).\n"
+            "- **`++`:** Concatenates two `bytes` values or two `list[T]` values. To format values into text, use `format(\"{x}\")` or `print(\"{x}\")`, or convert numbers explicitly with `.to_text()` (there is no `.to_string()`).\n"
             "- **Booleans:** Written as words — `and`, `or`, `not` (never `&&`, `||`, or `!`).",
         ),
         (
             "QDX dilinde metotlar nasıl tanımlanır? Rust'taki gibi `impl` bloğu var mı?",
             "Hayır — QDX'te `impl` bloğu **sadece trait implementasyonu** (`impl trait_adi for tip`) içindir, Rust'taki gibi `impl Tip { ... }` yazılmaz.\n\n"
             "Nokta ile çağrılan metotlar, ilk parametresi `self` olan normal top-level fonksiyonlar olarak tanımlanır:\n\n"
-            "```qdx\nrecord dikdortgen { en: i64, boy: i64 }\n\nfn alan(self: dikdortgen) -> i64 { self.en * self.boy }\n\nfn main() -> i64 {\n  let d = dikdortgen(en: 4, boy: 5);\n  print(d.alan().to_text() ++ \"\\n\")\n}\n```",
+            "```qdx\nrecord dikdortgen { en: i64, boy: i64 }\n\nfn alan(self: dikdortgen) -> i64 { self.en * self.boy }\n\nfn main() -> i64 {\n  let d = dikdortgen(en: 4, boy: 5);\n  print(\"{}\", d.alan())\n}\n```",
         ),
         (
             "QDX dilinde döngü ve yorum satırı neden yok, bunların yerine ne kullanılır?",
