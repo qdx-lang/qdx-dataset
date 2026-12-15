@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   inputs.qdx = {
-    url = "github:qdx-lang/qdx/main";
+    url = "https://github.com/qdx-lang/qdx/archive/refs/heads/main.tar.gz";
     flake = false;
   };
 
@@ -20,13 +20,18 @@
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forEachSystem (pkgs: {
-        dataset = pkgs.runCommand "qdx-dataset" {
-          nativeBuildInputs = [ pkgs.python3 ];
-          passthru.qdxRev = qdx.rev;
-        } ''
-          python3 ${./build_dataset.py} --qdx ${qdx} --qdx-rev ${qdx.rev} --out-dir $out
-        '';
-      });
+      packages = forEachSystem (pkgs:
+        let
+          qdxRev = qdx.rev or "";
+        in
+        {
+          dataset = pkgs.runCommand "qdx-dataset" {
+            nativeBuildInputs = [ pkgs.python3 ];
+            passthru.qdxRev = qdxRev;
+          } ''
+            python3 ${./build_dataset.py} --qdx ${qdx} --qdx-rev "${qdxRev}" --out-dir $out
+          '';
+        }
+      );
     };
 }

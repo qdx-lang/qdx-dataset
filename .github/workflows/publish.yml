@@ -39,4 +39,6 @@ jobs:
       - name: Upload to Hugging Face
         env:
           HF_OIDC_RESOURCE: datasets/qdx-lang/qdx-sft
-        run: nix shell --inputs-from . nixpkgs#python3Packages.huggingface-hub --command hf upload qdx-lang/qdx-sft result/ . --repo-type dataset --commit-message "$(nix eval --raw .#dataset.qdxRev) (builder ${GITHUB_SHA::7})"
+        run: |
+          QDX_REV=$(curl -fsSL https://api.github.com/repos/qdx-lang/qdx/commits/main | jq -r '.sha[:12]')
+          nix shell --inputs-from . nixpkgs#python3Packages.huggingface-hub --command hf upload qdx-lang/qdx-sft result/ . --repo-type dataset --commit-message "${QDX_REV} (builder ${GITHUB_SHA::7})"

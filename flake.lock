@@ -19,18 +19,14 @@
     "qdx": {
       "flake": false,
       "locked": {
-        "lastModified": 1795883353,
-        "narHash": "sha256-2CQxU+0ntCVQ1MigCjVl7IybrPdAzRwFfEwlzD2fQMk=",
-        "owner": "qdx-lang",
-        "repo": "qdx",
-        "rev": "949675e2843a8f6b0dc9d22ccd2c050d75fcadf3",
-        "type": "github"
+        "lastModified": 1797299344,
+        "narHash": "sha256-E80f0tD+30nY73EO2CMLqy/JilWnMwuOfw1zKEnbwSk=",
+        "type": "tarball",
+        "url": "https://github.com/qdx-lang/qdx/archive/refs/heads/main.tar.gz"
       },
       "original": {
-        "owner": "qdx-lang",
-        "ref": "main",
-        "repo": "qdx",
-        "type": "github"
+        "type": "tarball",
+        "url": "https://github.com/qdx-lang/qdx/archive/refs/heads/main.tar.gz"
       }
     },
     "root": {
